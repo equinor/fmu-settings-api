@@ -196,5 +196,6 @@ class SmdaAPI:
             json={
                 "_projection": _projection,
                 "identifier": identifier,
+                "_items": 9999,
             },
         )

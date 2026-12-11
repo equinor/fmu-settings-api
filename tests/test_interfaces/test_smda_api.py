@@ -147,6 +147,7 @@ async def test_horizon_with_identifier(mock_httpx_post: MagicMock) -> None:
         json={
             "_projection": ("identifier,uuid"),
             "identifier": "VIKING GP. Top",
+            "_items": 9999,
         },
     )
     res.raise_for_status.assert_called_once()  # type: ignore
