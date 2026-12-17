@@ -25,7 +25,6 @@ from fmu_settings_api.models.smda import (
 from fmu_settings_api.v1.responses import (
     GetSessionResponses,
     Responses,
-    add_response_example,
     inline_add_response,
 )
 
@@ -71,7 +70,6 @@ SmdaUpstreamErrorResponses: Final[Responses] = {
             """
         ),
         [
-            {"detail": "Malformed response from SMDA: no 'data' field present"},
             {"detail": "Malformed response from SMDA: {error_details}"},
         ],
     ),
@@ -88,13 +86,6 @@ SmdaUpstreamErrorResponses: Final[Responses] = {
         ],
     ),
 }
-
-
-def _is_invalid_smda_subscription_key_error(error: httpx2.HTTPStatusError) -> bool:
-    """Returns whether an upstream HTTP error indicates an invalid SMDA key."""
-    return error.response.status_code == 401 and "invalid subscription key" in str(
-        error.response.text
-    )
 
 
 def _add_response_headers(response: Response) -> Generator[None]:
@@ -115,21 +106,21 @@ router = APIRouter(
     description=dedent(
         """
         A route to check whether the client is capable of querying SMDA APIs
-        with their current session. The requirements for querying the SMDA API via
-        this API are:
+        with their current session. SMDA is queried through Sumo, so the
+        requirements for querying the SMDA API via this API are:
 
         1. A valid session
-        2. A valid SMDA subscription key in the user's .fmu API key configuration
-        3. A valid SMDA access token scoped to SMDA's user_impersonation scope
+        2. A valid Sumo login, see the `sumo/login` route
 
         A successful response from this route indicates that all other routes on the
         SMDA router can be used."""
     ),
     responses={
-        **add_response_example(
-            GetSessionResponses,
-            401,
-            {"detail": "The SMDA API subscription key is invalid."},
+        **GetSessionResponses,
+        **inline_add_response(
+            424,
+            "Sumo login required",
+            [{"detail": "Sumo login is required"}],
         ),
         **inline_add_response(
             503,
@@ -155,11 +146,7 @@ async def get_health(smda_service: SmdaServiceDep) -> Ok:
     except httpx2.HTTPStatusError as e:
         raise HTTPException(
             status_code=e.response.status_code,
-            detail=(
-                "The SMDA API subscription key is invalid."
-                if _is_invalid_smda_subscription_key_error(e)
-                else f"SMDA error requesting {e.request.url}"
-            ),
+            detail=f"SMDA error requesting {e.request.url}",
             headers={HttpHeader.UPSTREAM_SOURCE_KEY: HttpHeader.UPSTREAM_SOURCE_SMDA},
         ) from e
     except (httpx2.TimeoutException, TimeoutError) as e:
@@ -194,9 +181,9 @@ async def get_health(smda_service: SmdaServiceDep) -> Ok:
         data by a field, i.e. this route is a dependency for most other routes.
 
         The number of results (hits) and number of pages those results span over is also
-        returned in the result. This endpoint does not implement pagination. The
-        current expectation is that a user would refine their search rather than page
-        through different results.
+        returned in the result. Every hit is returned, so the results never span more
+        than one page. The current expectation is that a user would refine their search
+        rather than look through many results.
         """
     ),
     responses={
@@ -205,7 +192,7 @@ async def get_health(smda_service: SmdaServiceDep) -> Ok:
             500,
             "SMDA returns a malformed response",
             [
-                {"detail": "Malformed response from SMDA: no 'data' field present"},
+                {"detail": "Malformed response from SMDA: {error_details}"},
             ],
         ),
         **inline_add_response(
@@ -233,7 +220,7 @@ async def post_field(
     except KeyError as e:
         raise HTTPException(
             status_code=500,
-            detail="Malformed response from SMDA: no 'data' field present",
+            detail=f"Malformed response from SMDA: {e}",
             headers={HttpHeader.UPSTREAM_SOURCE_KEY: HttpHeader.UPSTREAM_SOURCE_SMDA},
         ) from e
     except TimeoutError as e:

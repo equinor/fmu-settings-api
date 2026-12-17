@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -20,6 +21,10 @@ from fmu.settings._drogon import MASTERDATA as DROGON_MASTERDATA
 from fmu_settings_api.__main__ import app
 from fmu_settings_api.config import HttpHeader
 from fmu_settings_api.deps.smda import get_project_smda_service, get_smda_service
+from fmu_settings_api.interfaces.sumo_api import (
+    SumoAuthenticationRequiredError,
+    SumoUnavailableError,
+)
 from fmu_settings_api.models.smda import (
     SmdaFieldSearchResult,
     SmdaFieldUUID,
@@ -37,54 +42,40 @@ async def mock_SmdaAPI_get() -> AsyncGenerator[AsyncMock]:
         yield get_mock
 
 
-@pytest.fixture
-async def mock_SmdaAPI_post() -> AsyncGenerator[AsyncMock]:
-    """Mocks the post() method on SmdaAPI."""
-    with patch(
-        "fmu_settings_api.deps.SmdaAPI.post", new_callable=AsyncMock
-    ) as post_mock:
-        yield post_mock
-
-
-def test_get_health(client_with_session: TestClient, session_tmp_path: Path) -> None:
-    """Test 401 returns when the user has no SMDA API key set in their configuration."""
-    response = client_with_session.get(f"{ROUTE}/health")
-    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.json()
-    assert (
-        response.headers[HttpHeader.UPSTREAM_SOURCE_KEY]
-        == HttpHeader.UPSTREAM_SOURCE_SMDA
-    )
-    assert response.json()["detail"] == "User SMDA API key is not configured"
-
-
-def test_get_health_has_user_api_key(
-    client_with_session: TestClient, session_tmp_path: Path
+@pytest.mark.parametrize(
+    ("error", "status_code"),
+    [
+        (
+            SumoAuthenticationRequiredError("Sumo login is required"),
+            status.HTTP_424_FAILED_DEPENDENCY,
+        ),
+        (
+            SumoUnavailableError("Unable to connect to Sumo"),
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+        ),
+    ],
+)
+def test_get_health_without_sumo_access(
+    client_with_session: TestClient,
+    session_tmp_path: Path,
+    error: Exception,
+    status_code: int,
 ) -> None:
-    """Test 401 returns when an API key exists but an SMDA access token is not set."""
-    response = client_with_session.patch(
-        "/api/v1/user/api_key",
-        json={
-            "id": "smda_subscription",
-            "key": "secret",
-        },
-    )
-    assert response.status_code == status.HTTP_200_OK, response.json()
+    """Test that SMDA cannot be queried when the user has no access to Sumo."""
+    with patch("fmu_settings_api.deps.smda.SumoApi") as mock_sumo_api:
+        mock_sumo_api.return_value.get_access.side_effect = error
+        response = client_with_session.get(f"{ROUTE}/health")
 
-    response = client_with_session.get(f"{ROUTE}/health")
-    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.json()
-    assert (
-        response.headers[HttpHeader.UPSTREAM_SOURCE_KEY]
-        == HttpHeader.UPSTREAM_SOURCE_SMDA
-    )
-    assert response.json()["detail"] == "SMDA access token is not set"
+    assert response.status_code == status_code, response.json()
+    assert response.json()["detail"] == str(error)
 
 
-async def test_get_health_has_user_api_key_and_access_token(
+async def test_get_health_with_sumo_access(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
     mock_SmdaAPI_get: AsyncMock,
 ) -> None:
-    """Test 200 returns when an API key and SMDA access token are set."""
+    """Test 200 returns when the user has access to Sumo."""
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = httpx2.codes.OK
     mock_response.json.return_value = {"status": "ok"}
@@ -124,33 +115,6 @@ async def test_get_health_request_failure_raises_exception(
         == HttpHeader.UPSTREAM_SOURCE_SMDA
     )
     assert response.json()["detail"] == "SMDA error requesting https://smda"
-
-
-async def test_get_health_invalid_subscription_key(
-    client_with_smda_session: TestClient,
-    session_tmp_path: Path,
-    mock_SmdaAPI_get: AsyncMock,
-) -> None:
-    """Tests invalid SMDA subscription keys return a clear 401 detail."""
-    mock_request = MagicMock(spec=httpx2.Request)
-    mock_request.url = "https://smda"
-    mock_response = MagicMock(spec=httpx2.Response)
-    mock_response.status_code = 401
-    mock_response.text = "Access denied due to invalid subscription key."
-    mock_SmdaAPI_get.side_effect = httpx2.HTTPStatusError(
-        "401 Client Error: Access Denied",
-        request=mock_request,
-        response=mock_response,
-    )
-
-    response = client_with_smda_session.get(f"{ROUTE}/health")
-
-    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.json()
-    assert (
-        response.headers[HttpHeader.UPSTREAM_SOURCE_KEY]
-        == HttpHeader.UPSTREAM_SOURCE_SMDA
-    )
-    assert response.json()["detail"] == "The SMDA API subscription key is invalid."
 
 
 @pytest.mark.parametrize(
@@ -199,27 +163,21 @@ async def test_get_health_transport_failure_returns_503(
 async def test_post_field_succeeds_with_one(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests that posting a valid search returns a valid result."""
     uuid = uuid4()
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 200
-    mock_response.json.return_value = {
-        "data": {
-            "hits": 1,
-            "pages": 1,
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "TROLL",
-                    "uuid": str(uuid),
-                }
-            ],
+    mock_response.json.return_value = [
+        {
+            "country_identifier": "Norway",
+            "identifier": "TROLL",
+            "uuid": str(uuid),
         }
-    }
+    ]
 
-    mock_SmdaAPI_post.return_value = mock_response
+    mock_SmdaAPI_get.return_value = mock_response
 
     response = client_with_smda_session.post(
         f"{ROUTE}/field", json={"identifier": "TROLL"}
@@ -243,20 +201,14 @@ async def test_post_field_succeeds_with_one(
 async def test_post_field_succeeds_with_none(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests that posting a valid but non-existent search returns an empty result."""
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 200
-    mock_response.json.return_value = {
-        "data": {
-            "hits": 0,
-            "pages": 0,
-            "results": [],
-        }
-    }
+    mock_response.json.return_value = []
 
-    mock_SmdaAPI_post.return_value = mock_response
+    mock_SmdaAPI_get.return_value = mock_response
 
     response = client_with_smda_session.post(
         f"{ROUTE}/field", json={"identifier": "NONEXISTENT"}
@@ -279,7 +231,7 @@ async def test_post_field_succeeds_with_none(
 async def test_post_field_drogon_uses_drogon_data(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests that Drogon field searches do not call SMDA and use Drogon data."""
     response = client_with_smda_session.post(
@@ -298,7 +250,7 @@ async def test_post_field_drogon_uses_drogon_data(
             }
         ],
     }
-    mock_SmdaAPI_post.assert_not_awaited()
+    mock_SmdaAPI_get.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -311,7 +263,7 @@ async def test_post_field_drogon_uses_drogon_data(
 async def test_post_field_drogon_wildcard_adds_drogon_to_smda_results(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
     identifier: str,
     smda_identifier: str,
 ) -> None:
@@ -319,20 +271,14 @@ async def test_post_field_drogon_wildcard_adds_drogon_to_smda_results(
     uuid = uuid4()
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 200
-    mock_response.json.return_value = {
-        "data": {
-            "hits": 1,
-            "pages": 1,
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": smda_identifier,
-                    "uuid": str(uuid),
-                }
-            ],
+    mock_response.json.return_value = [
+        {
+            "country_identifier": "Norway",
+            "identifier": smda_identifier,
+            "uuid": str(uuid),
         }
-    }
-    mock_SmdaAPI_post.return_value = mock_response
+    ]
+    mock_SmdaAPI_get.return_value = mock_response
 
     response = client_with_smda_session.post(
         f"{ROUTE}/field", json={"identifier": identifier}
@@ -355,26 +301,20 @@ async def test_post_field_drogon_wildcard_adds_drogon_to_smda_results(
             },
         ],
     }
-    mock_SmdaAPI_post.assert_awaited_once()
+    mock_SmdaAPI_get.assert_awaited_once()
 
 
 async def test_post_field_with_no_identifier_raises(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests that posting an empty field identifier is valid but returns no data."""
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 200
-    mock_response.json.return_value = {
-        "data": {
-            "hits": 0,
-            "pages": 0,
-            "results": [],
-        }
-    }
+    mock_response.json.return_value = []
 
-    mock_SmdaAPI_post.return_value = mock_response
+    mock_SmdaAPI_get.return_value = mock_response
     response = client_with_smda_session.post(f"{ROUTE}/field", json={"identifier": ""})
 
     assert response.status_code == status.HTTP_200_OK, response.json()
@@ -394,14 +334,14 @@ async def test_post_field_with_no_identifier_raises(
 async def test_post_field_has_bad_response_raises(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests that posting a valid response with an invalid response from SMDA fails."""
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 200
-    mock_response.json.return_value = {}
+    mock_response.json.return_value = [{"uuid": str(uuid4())}]
 
-    mock_SmdaAPI_post.return_value = mock_response
+    mock_SmdaAPI_get.return_value = mock_response
     response = client_with_smda_session.post(f"{ROUTE}/field", json={"identifier": ""})
 
     assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR, (
@@ -411,16 +351,13 @@ async def test_post_field_has_bad_response_raises(
         response.headers[HttpHeader.UPSTREAM_SOURCE_KEY]
         == HttpHeader.UPSTREAM_SOURCE_SMDA
     )
-    assert (
-        response.json()["detail"]
-        == "Malformed response from SMDA: no 'data' field present"
-    )
+    assert response.json()["detail"] == "Malformed response from SMDA: 'identifier'"
 
 
 async def test_post_field_with_no_json_fails(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests that posting without json causes Pydantic validation errors."""
     response = client_with_smda_session.post(f"{ROUTE}/field")
@@ -443,22 +380,14 @@ async def test_post_masterdata_success(
     session_tmp_path: Path,
 ) -> None:
     """Tests successful post to masterdata."""
-    mock_field_response = MagicMock(spec=httpx2.Response)
-    mock_field_response.status_code = 200
-    mock_field_response.json.return_value = {
-        "data": {
-            "hits": 1,
-            "pages": 1,
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "TROLL",
-                    "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
-                    "uuid": uuid4(),
-                }
-            ],
+    mock_field_response = [
+        {
+            "country_identifier": "Norway",
+            "identifier": "TROLL",
+            "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
+            "uuid": uuid4(),
         }
-    }
+    ]
 
     with (
         patch("fmu_settings_api.deps.smda.SmdaAPI") as mock_smda_class,
@@ -538,22 +467,14 @@ async def test_post_masterdata_uses_selected_field_uuid_for_lookup(
 ) -> None:
     """Tests that masterdata requests use the selected field uuid for lookup."""
     selected_uuid = uuid4()
-    mock_identifier_field_response = MagicMock(spec=httpx2.Response)
-    mock_identifier_field_response.status_code = 200
-    mock_identifier_field_response.json.return_value = {
-        "data": {
-            "hits": 1,
-            "pages": 1,
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "TROLL",
-                    "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
-                    "uuid": selected_uuid,
-                },
-            ],
-        }
-    }
+    mock_identifier_field_response = [
+        {
+            "country_identifier": "Norway",
+            "identifier": "TROLL",
+            "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
+            "uuid": selected_uuid,
+        },
+    ]
 
     with (
         patch("fmu_settings_api.deps.smda.SmdaAPI") as mock_smda_class,
@@ -628,7 +549,7 @@ async def test_post_masterdata_uses_selected_field_uuid_for_lookup(
 async def test_post_masterdata_drogon_uses_drogon_data(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
     field: dict[str, str],
 ) -> None:
     """Tests that Drogon masterdata requests do not call SMDA and use Drogon data."""
@@ -642,7 +563,7 @@ async def test_post_masterdata_drogon_uses_drogon_data(
         response_data["field_coordinate_system"]
         == DROGON_MASTERDATA["smda"]["coordinate_system"]
     )
-    mock_SmdaAPI_post.assert_not_awaited()
+    mock_SmdaAPI_get.assert_not_awaited()
 
 
 async def test_post_masterdata_missing_coordinate_system(
@@ -650,22 +571,14 @@ async def test_post_masterdata_missing_coordinate_system(
     session_tmp_path: Path,
 ) -> None:
     """Tests error when field coordinate system is not found."""
-    mock_field_response = MagicMock(spec=httpx2.Response)
-    mock_field_response.status_code = 200
-    mock_field_response.json.return_value = {
-        "data": {
-            "hits": 0,
-            "pages": 0,
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "TROLL",
-                    "projected_coordinate_system": "UNKNOWN_CRS",
-                    "uuid": uuid4(),
-                }
-            ],
+    mock_field_response = [
+        {
+            "country_identifier": "Norway",
+            "identifier": "TROLL",
+            "projected_coordinate_system": "UNKNOWN_CRS",
+            "uuid": uuid4(),
         }
-    }
+    ]
 
     with (
         patch("fmu_settings_api.deps.smda.SmdaAPI") as mock_smda_class,
@@ -721,11 +634,7 @@ async def test_post_masterdata_malformed_response(
     session_tmp_path: Path,
 ) -> None:
     """Tests error handling for malformed SMDA response."""
-    mock_field_response = MagicMock(spec=httpx2.Response)
-    mock_field_response.status_code = 200
-    mock_field_response.json.return_value = {
-        "malformed": "response",
-    }
+    mock_field_response = [{"identifier": "TROLL", "uuid": str(uuid4())}]
 
     with patch("fmu_settings_api.deps.smda.SmdaAPI") as mock_smda_class:
         mock_smda_instance = AsyncMock()
@@ -751,28 +660,20 @@ async def test_post_masterdata_multiple_fields(
     session_tmp_path: Path,
 ) -> None:
     """Tests posting multiple fields with duplicate removal."""
-    mock_field_response = MagicMock(spec=httpx2.Response)
-    mock_field_response.status_code = 200
-    mock_field_response.json.return_value = {
-        "data": {
-            "hits": 2,
-            "pages": 1,
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "DROGON",
-                    "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
-                    "uuid": uuid4(),
-                },
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "VISERION",
-                    "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
-                    "uuid": uuid4(),
-                },
-            ],
-        }
-    }
+    mock_field_response = [
+        {
+            "country_identifier": "Norway",
+            "identifier": "DROGON",
+            "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
+            "uuid": uuid4(),
+        },
+        {
+            "country_identifier": "Norway",
+            "identifier": "VISERION",
+            "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
+            "uuid": uuid4(),
+        },
+    ]
 
     with (
         patch("fmu_settings_api.deps.smda.SmdaAPI") as mock_smda_class,
@@ -846,29 +747,20 @@ async def test_post_masterdata_multiple_fields_different_crs(
     crs_uuid_1 = uuid4()
     crs_uuid_2 = uuid4()
     crs_uuid_3 = uuid4()
-
-    mock_field_response = MagicMock(spec=httpx2.Response)
-    mock_field_response.status_code = 200
-    mock_field_response.json.return_value = {
-        "data": {
-            "hits": 2,
-            "pages": 1,
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "DROGON",
-                    "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
-                    "uuid": field_uuid_1,
-                },
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "VISERION",
-                    "projected_coordinate_system": "ST_WGS84_UTM37N_P32638",
-                    "uuid": field_uuid_2,
-                },
-            ],
-        }
-    }
+    mock_field_response = [
+        {
+            "country_identifier": "Norway",
+            "identifier": "DROGON",
+            "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
+            "uuid": field_uuid_1,
+        },
+        {
+            "country_identifier": "Norway",
+            "identifier": "VISERION",
+            "projected_coordinate_system": "ST_WGS84_UTM37N_P32638",
+            "uuid": field_uuid_2,
+        },
+    ]
 
     with (
         patch("fmu_settings_api.deps.smda.SmdaAPI") as mock_smda_class,
@@ -951,29 +843,20 @@ async def test_post_masterdata_duplicate_field_crs(
     field_uuid_2 = uuid4()
     crs_uuid_1 = uuid4()
     crs_uuid_2 = uuid4()
-
-    mock_field_response = MagicMock(spec=httpx2.Response)
-    mock_field_response.status_code = 200
-    mock_field_response.json.return_value = {
-        "data": {
-            "hits": 2,
-            "pages": 1,
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "DROGON",
-                    "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
-                    "uuid": field_uuid_1,
-                },
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "VISERION",
-                    "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",  # Same CRS
-                    "uuid": field_uuid_2,
-                },
-            ],
-        }
-    }
+    mock_field_response = [
+        {
+            "country_identifier": "Norway",
+            "identifier": "DROGON",
+            "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
+            "uuid": field_uuid_1,
+        },
+        {
+            "country_identifier": "Norway",
+            "identifier": "VISERION",
+            "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",  # Same CRS
+            "uuid": field_uuid_2,
+        },
+    ]
 
     with (
         patch("fmu_settings_api.deps.smda.SmdaAPI") as mock_smda_class,
@@ -1042,15 +925,7 @@ async def test_post_masterdata_empty_field_list(
     session_tmp_path: Path,
 ) -> None:
     """Tests when a post with no fields is sent."""
-    mock_field_response = MagicMock(spec=httpx2.Response)
-    mock_field_response.status_code = 200
-    mock_field_response.json.return_value = {
-        "data": {
-            "hits": 0,
-            "pages": 0,
-            "results": [],
-        }
-    }
+    mock_field_response: list[dict[str, Any]] = []
 
     with (
         patch("fmu_settings_api.deps.smda.SmdaAPI") as mock_smda_class,
@@ -1090,14 +965,14 @@ async def test_post_masterdata_empty_field_list(
 async def test_post_masterdata_request_fails(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests when a post when the fields initial request fails."""
     mock_request = MagicMock(spec=httpx2.Request)
     mock_request.url = "https://smda"
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 401
-    mock_SmdaAPI_post.side_effect = httpx2.HTTPStatusError(
+    mock_SmdaAPI_get.side_effect = httpx2.HTTPStatusError(
         "401 Client Error: Access Denied",
         request=mock_request,
         response=mock_response,
@@ -1142,36 +1017,32 @@ async def test_post_masterdata_request_timeout(
 async def test_post_strat_units_success(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests successful post to strat_units with valid identifier."""
     strat_unit_uuid = uuid4()
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 200
-    mock_response.json.return_value = {
-        "data": {
-            "results": [
-                {
-                    "identifier": "VIKING GP.",
-                    "uuid": str(strat_unit_uuid),
-                    "strat_unit_type": "group",
-                    "strat_unit_level": 2,
-                    "top": "VIKING GP. Top",
-                    "base": "VIKING GP. Base",
-                    "top_age": 2.58,
-                    "base_age": 5.33,
-                    "strat_unit_parent": None,
-                    "strat_column_type": "lithostratigraphy",
-                    "color_html": "#FFD700",
-                    "color_r": 255,
-                    "color_g": 215,
-                    "color_b": 0,
-                }
-            ]
+    mock_response.json.return_value = [
+        {
+            "identifier": "VIKING GP.",
+            "uuid": str(strat_unit_uuid),
+            "strat_unit_type": "group",
+            "strat_unit_level": 2,
+            "top": "VIKING GP. Top",
+            "base": "VIKING GP. Base",
+            "top_age": 2.58,
+            "base_age": 5.33,
+            "strat_unit_parent": None,
+            "strat_column_type": "lithostratigraphy",
+            "color_html": "#FFD700",
+            "color_r": 255,
+            "color_g": 215,
+            "color_b": 0,
         }
-    }
+    ]
 
-    mock_SmdaAPI_post.return_value = mock_response
+    mock_SmdaAPI_get.return_value = mock_response
 
     response = client_with_smda_session.post(
         f"{ROUTE}/strat_units",
@@ -1192,7 +1063,7 @@ async def test_post_strat_units_success(
 async def test_post_strat_units_drogon_uses_drogon_data(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests that Drogon stratigraphic units do not call SMDA and use Drogon data."""
     response = client_with_smda_session.post(
@@ -1207,20 +1078,20 @@ async def test_post_strat_units_drogon_uses_drogon_data(
         "Therys Fm.",
         "Volon Fm.",
     ]
-    mock_SmdaAPI_post.assert_not_awaited()
+    mock_SmdaAPI_get.assert_not_awaited()
 
 
 async def test_post_strat_units_empty_results(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests error when no stratigraphic units found for identifier."""
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 200
-    mock_response.json.return_value = {"data": {"results": []}}
+    mock_response.json.return_value = []
 
-    mock_SmdaAPI_post.return_value = mock_response
+    mock_SmdaAPI_get.return_value = mock_response
 
     response = client_with_smda_session.post(
         f"{ROUTE}/strat_units",
@@ -1258,14 +1129,14 @@ async def test_post_strat_units_empty_identifier(
 async def test_post_strat_units_malformed_response(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests error handling for malformed SMDA response."""
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 200
-    mock_response.json.return_value = {"malformed": "response"}
+    mock_response.json.return_value = [{"malformed": "response"}]
 
-    mock_SmdaAPI_post.return_value = mock_response
+    mock_SmdaAPI_get.return_value = mock_response
 
     response = client_with_smda_session.post(
         f"{ROUTE}/strat_units",
@@ -1308,14 +1179,14 @@ async def test_post_strat_units_request_timeout(
 async def test_post_strat_units_http_error(
     client_with_smda_session: TestClient,
     session_tmp_path: Path,
-    mock_SmdaAPI_post: AsyncMock,
+    mock_SmdaAPI_get: AsyncMock,
 ) -> None:
     """Tests when SMDA returns HTTP error."""
     mock_request = MagicMock(spec=httpx2.Request)
     mock_request.url = "https://smda/strat-units"
     mock_response = MagicMock(spec=httpx2.Response)
     mock_response.status_code = 401
-    mock_SmdaAPI_post.side_effect = httpx2.HTTPStatusError(
+    mock_SmdaAPI_get.side_effect = httpx2.HTTPStatusError(
         "401 Client Error: Access Denied",
         request=mock_request,
         response=mock_response,
