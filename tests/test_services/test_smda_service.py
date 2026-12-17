@@ -1,7 +1,7 @@
 """Tests the SMDA service functions."""
 
 from functools import cache
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import httpx2
@@ -50,10 +50,7 @@ def gen_uuid(identifier: str) -> UUID:
 async def test_get_countries(given: list[str], mock_val: list[CountryItem]) -> None:
     """Tests get_countries functions as expected."""
     mock_smda = AsyncMock()
-    country_resp = MagicMock()
-    country_resp.json.return_value = {
-        "data": {"results": [item.model_dump() for item in mock_val]}
-    }
+    country_resp = [item.model_dump() for item in mock_val]
     mock_smda.country.return_value = country_resp
 
     service = SmdaService(mock_smda)
@@ -70,7 +67,6 @@ async def test_get_countries(given: list[str], mock_val: list[CountryItem]) -> N
 async def test_get_well_headers_result() -> None:
     """Tests public well header lookup queries and deduplicates well header data."""
     mock_smda = AsyncMock()
-    well_header_resp = MagicMock()
     well_uuid = UUID("15ce3b84-766f-4c93-9050-b154861f9100")
     wellbore_uuid = UUID("25ce3b84-766f-4c93-9050-b154861f9100")
     well_header_data = {
@@ -92,9 +88,7 @@ async def test_get_well_headers_result() -> None:
         "well_uuid": well_uuid,
         "wellbore_uuid": wellbore_uuid,
     }
-    well_header_resp.json.return_value = {
-        "data": {"results": [well_header_data, well_header_data]}
-    }
+    well_header_resp = [well_header_data, well_header_data]
     mock_smda.well_headers.return_value = well_header_resp
 
     service = SmdaService(mock_smda)
@@ -145,9 +139,7 @@ async def test_get_well_headers_empty_identifier() -> None:
 async def test_get_well_headers_no_results() -> None:
     """Tests that well header lookup raises when no results are found."""
     mock_smda = AsyncMock()
-    well_header_resp = MagicMock()
-    well_header_resp.json.return_value = {"data": {"results": []}}
-    mock_smda.well_headers.return_value = well_header_resp
+    mock_smda.well_headers.return_value = []
 
     service = SmdaService(mock_smda)
 
@@ -198,9 +190,7 @@ async def test_get_well_headers_uses_selected_field_uuid() -> None:
     """Tests that well header lookup uses the selected field UUID."""
     mock_smda = AsyncMock()
     field_uuid = uuid4()
-    well_header_resp = MagicMock()
-    well_header_resp.json.return_value = {"data": {"results": []}}
-    mock_smda.well_headers.return_value = well_header_resp
+    mock_smda.well_headers.return_value = []
 
     service = SmdaService(mock_smda)
 
@@ -247,7 +237,6 @@ async def test_get_discoveries(given: list[str], mock_val: list[DiscoveryItem]) 
     will not be present in the returned results.
     """
     mock_smda = AsyncMock()
-    discovery_resp = MagicMock()
     results = [
         item.model_dump()
         | {
@@ -258,7 +247,7 @@ async def test_get_discoveries(given: list[str], mock_val: list[DiscoveryItem]) 
         }
         for i, item in enumerate(mock_val)
     ]
-    discovery_resp.json.return_value = {"data": {"results": results}}
+    discovery_resp = results
     mock_smda.discovery.return_value = discovery_resp
 
     service = SmdaService(mock_smda)
@@ -318,7 +307,6 @@ async def test_get_strat_column_areas(
 ) -> None:
     """Tests get_strat_column_areas functions as expected."""
     mock_smda = AsyncMock()
-    strat_col_resp = MagicMock()
     results = [
         item.model_dump()
         | {
@@ -329,7 +317,7 @@ async def test_get_strat_column_areas(
         }
         for i, item in enumerate(mock_val)
     ]
-    strat_col_resp.json.return_value = {"data": {"results": results}}
+    strat_col_resp = results
     mock_smda.strat_column_areas.return_value = strat_col_resp
 
     service = SmdaService(mock_smda)
@@ -401,10 +389,7 @@ async def test_get_coordinate_systems(
 ) -> None:
     """Tests get_coordinate_systems functions as expected."""
     mock_smda = AsyncMock()
-    coord_resp = MagicMock()
-    coord_resp.json.return_value = {
-        "data": {"results": [item.model_dump() for item in mock_val]}
-    }
+    coord_resp = [item.model_dump() for item in mock_val]
     mock_smda.coordinate_system.return_value = coord_resp
 
     service = SmdaService(mock_smda)
@@ -422,60 +407,45 @@ async def test_get_stratigraphic_units_success() -> None:
     """Tests get_stratigraphic_units returns units correctly."""
     expected_surface_lookup_count = 2
     mock_smda = AsyncMock()
-    strat_unit_resp = MagicMock()
     top_uuid = gen_uuid("VIKING GP. Top")
     base_uuid = gen_uuid("VIKING GP. Base")
-    strat_unit_resp.json.return_value = {
-        "data": {
-            "results": [
-                {
-                    "identifier": "VIKING GP.",
-                    "uuid": gen_uuid("VIKING GP."),
-                    "strat_unit_type": "group",
-                    "strat_unit_level": 2,
-                    "top": "VIKING GP. Top",
-                    "base": "VIKING GP. Base",
-                    "top_age": 2.58,
-                    "base_age": 5.33,
-                    "strat_unit_parent": None,
-                    "strat_column_type": "lithostratigraphy",
-                    "color_html": "#FFD700",
-                    "color_r": 255,
-                    "color_g": 215,
-                    "color_b": 0,
-                }
-            ]
+    strat_unit_resp = [
+        {
+            "identifier": "VIKING GP.",
+            "uuid": gen_uuid("VIKING GP."),
+            "strat_unit_type": "group",
+            "strat_unit_level": 2,
+            "top": "VIKING GP. Top",
+            "base": "VIKING GP. Base",
+            "top_age": 2.58,
+            "base_age": 5.33,
+            "strat_unit_parent": None,
+            "strat_column_type": "lithostratigraphy",
+            "color_html": "#FFD700",
+            "color_r": 255,
+            "color_g": 215,
+            "color_b": 0,
         }
-    }
+    ]
     mock_smda.strat_units.return_value = strat_unit_resp
 
     surface_responses = {
-        "VIKING GP. Top": {
-            "data": {
-                "results": [
-                    {
-                        "identifier": "VIKING GP. Top",
-                        "uuid": str(top_uuid),
-                    }
-                ]
+        "VIKING GP. Top": [
+            {
+                "identifier": "VIKING GP. Top",
+                "uuid": str(top_uuid),
             }
-        },
-        "VIKING GP. Base": {
-            "data": {
-                "results": [
-                    {
-                        "identifier": "VIKING GP. Base",
-                        "uuid": str(base_uuid),
-                    }
-                ]
+        ],
+        "VIKING GP. Base": [
+            {
+                "identifier": "VIKING GP. Base",
+                "uuid": str(base_uuid),
             }
-        },
+        ],
     }
 
-    async def surface_side_effect(identifier: str) -> MagicMock:
-        surface_resp = MagicMock()
-        surface_resp.json.return_value = surface_responses[identifier]
-        return surface_resp
+    async def surface_side_effect(identifier: str) -> list[dict[str, str]]:
+        return surface_responses[identifier]
 
     mock_smda.surface.side_effect = surface_side_effect
 
@@ -544,9 +514,7 @@ async def test_get_stratigraphic_units_empty_identifier() -> None:
 async def test_get_stratigraphic_units_no_results() -> None:
     """Tests ValueError raised when SMDA returns empty results."""
     mock_smda = AsyncMock()
-    strat_unit_resp = MagicMock()
-    strat_unit_resp.json.return_value = {"data": {"results": []}}
-    mock_smda.strat_units.return_value = strat_unit_resp
+    mock_smda.strat_units.return_value = []
 
     service = SmdaService(mock_smda)
 
@@ -557,64 +525,51 @@ async def test_get_stratigraphic_units_no_results() -> None:
 async def test_get_stratigraphic_units_deduplicates() -> None:
     """Tests duplicate stratigraphic units are filtered out."""
     mock_smda = AsyncMock()
-    strat_unit_resp = MagicMock()
     top_uuid = gen_uuid("VIKING GP. Top")
     base_uuid = gen_uuid("VIKING GP. Base")
-    strat_unit_resp.json.return_value = {
-        "data": {
-            "results": [
-                {
-                    "identifier": "VIKING GP.",
-                    "uuid": gen_uuid("VIKING GP."),
-                    "strat_unit_type": "group",
-                    "strat_unit_level": 2,
-                    "top": "VIKING GP. Top",
-                    "base": "VIKING GP. Base",
-                    "top_age": 2.58,
-                    "base_age": 5.33,
-                    "strat_unit_parent": None,
-                    "strat_column_type": "lithostratigraphy",
-                    "color_html": "#FFD700",
-                    "color_r": 255,
-                    "color_g": 215,
-                    "color_b": 0,
-                },
-                {
-                    "identifier": "VIKING GP.",
-                    "uuid": gen_uuid("VIKING GP."),
-                    "strat_unit_type": "group",
-                    "strat_unit_level": 2,
-                    "top": "VIKING GP. Top",
-                    "base": "VIKING GP. Base",
-                    "top_age": 2.58,
-                    "base_age": 5.33,
-                    "strat_unit_parent": None,
-                    "strat_column_type": "lithostratigraphy",
-                    "color_html": "#FFD700",
-                    "color_r": 255,
-                    "color_g": 215,
-                    "color_b": 0,
-                },
-            ]
-        }
-    }
+    strat_unit_resp = [
+        {
+            "identifier": "VIKING GP.",
+            "uuid": gen_uuid("VIKING GP."),
+            "strat_unit_type": "group",
+            "strat_unit_level": 2,
+            "top": "VIKING GP. Top",
+            "base": "VIKING GP. Base",
+            "top_age": 2.58,
+            "base_age": 5.33,
+            "strat_unit_parent": None,
+            "strat_column_type": "lithostratigraphy",
+            "color_html": "#FFD700",
+            "color_r": 255,
+            "color_g": 215,
+            "color_b": 0,
+        },
+        {
+            "identifier": "VIKING GP.",
+            "uuid": gen_uuid("VIKING GP."),
+            "strat_unit_type": "group",
+            "strat_unit_level": 2,
+            "top": "VIKING GP. Top",
+            "base": "VIKING GP. Base",
+            "top_age": 2.58,
+            "base_age": 5.33,
+            "strat_unit_parent": None,
+            "strat_column_type": "lithostratigraphy",
+            "color_html": "#FFD700",
+            "color_r": 255,
+            "color_g": 215,
+            "color_b": 0,
+        },
+    ]
     mock_smda.strat_units.return_value = strat_unit_resp
 
-    async def surface_side_effect(identifier: str) -> MagicMock:
-        surface_resp = MagicMock()
-        surface_resp.json.return_value = {
-            "data": {
-                "results": [
-                    {
-                        "identifier": identifier,
-                        "uuid": str(
-                            top_uuid if identifier == "VIKING GP. Top" else base_uuid
-                        ),
-                    }
-                ]
+    async def surface_side_effect(identifier: str) -> list[dict[str, str]]:
+        return [
+            {
+                "identifier": identifier,
+                "uuid": str(top_uuid if identifier == "VIKING GP. Top" else base_uuid),
             }
-        }
-        return surface_resp
+        ]
 
     mock_smda.surface.side_effect = surface_side_effect
 
@@ -629,29 +584,24 @@ async def test_get_stratigraphic_units_deduplicates() -> None:
 async def test_get_stratigraphic_units_surface_http_error_returns_null_uuids() -> None:
     """Tests surface lookup errors do not fail stratigraphic units response."""
     mock_smda = AsyncMock()
-    strat_unit_resp = MagicMock()
-    strat_unit_resp.json.return_value = {
-        "data": {
-            "results": [
-                {
-                    "identifier": "VIKING GP.",
-                    "uuid": gen_uuid("VIKING GP."),
-                    "strat_unit_type": "group",
-                    "strat_unit_level": 2,
-                    "top": "VIKING GP. Top",
-                    "base": "VIKING GP. Base",
-                    "top_age": 2.58,
-                    "base_age": 5.33,
-                    "strat_unit_parent": None,
-                    "strat_column_type": "lithostratigraphy",
-                    "color_html": "#FFD700",
-                    "color_r": 255,
-                    "color_g": 215,
-                    "color_b": 0,
-                }
-            ]
+    strat_unit_resp = [
+        {
+            "identifier": "VIKING GP.",
+            "uuid": gen_uuid("VIKING GP."),
+            "strat_unit_type": "group",
+            "strat_unit_level": 2,
+            "top": "VIKING GP. Top",
+            "base": "VIKING GP. Base",
+            "top_age": 2.58,
+            "base_age": 5.33,
+            "strat_unit_parent": None,
+            "strat_column_type": "lithostratigraphy",
+            "color_html": "#FFD700",
+            "color_r": 255,
+            "color_g": 215,
+            "color_b": 0,
         }
-    }
+    ]
     mock_smda.strat_units.return_value = strat_unit_resp
 
     mock_request = httpx2.Request(method="POST", url="https://smda/strat-surface-names")
@@ -673,9 +623,7 @@ async def test_get_stratigraphic_units_surface_http_error_returns_null_uuids() -
 async def test_get_masterdata_no_fields_found() -> None:
     """Tests that get_masterdata raises ValueError when no fields are found."""
     mock_smda = AsyncMock()
-    field_resp = MagicMock()
-    field_resp.json.return_value = {"data": {"results": []}}
-    mock_smda.field.return_value = field_resp
+    mock_smda.field.return_value = []
 
     service = SmdaService(mock_smda)
 
@@ -688,21 +636,14 @@ async def test_get_masterdata_no_fields_found() -> None:
 async def test_search_field_adds_country_to_results() -> None:
     """Tests that field search exposes country in each result row."""
     mock_smda = AsyncMock()
-    field_resp = MagicMock()
     field_uuid = uuid4()
-    field_resp.json.return_value = {
-        "data": {
-            "hits": 1,
-            "pages": 1,
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "TROLL",
-                    "uuid": field_uuid,
-                }
-            ],
+    field_resp = [
+        {
+            "country_identifier": "Norway",
+            "identifier": "TROLL",
+            "uuid": field_uuid,
         }
-    }
+    ]
     mock_smda.field.return_value = field_resp
 
     service = SmdaService(mock_smda)
@@ -733,55 +674,30 @@ async def test_get_masterdata_uses_selected_field_uuid_for_lookup() -> None:
     """Tests that get_masterdata uses the selected field uuid for lookup."""
     mock_smda = AsyncMock()
     selected_uuid = uuid4()
-    field_resp = MagicMock()
-    field_resp.json.return_value = {
-        "data": {
-            "results": [
-                {
-                    "country_identifier": "Norway",
-                    "identifier": "TROLL",
-                    "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
-                    "uuid": selected_uuid,
-                },
-            ]
-        }
-    }
+    field_resp = [
+        {
+            "country_identifier": "Norway",
+            "identifier": "TROLL",
+            "projected_coordinate_system": "ST_WGS84_UTM37N_P32637",
+            "uuid": selected_uuid,
+        },
+    ]
     mock_smda.field.return_value = field_resp
-    mock_smda.coordinate_system.return_value = MagicMock(
-        json=MagicMock(
-            return_value={
-                "data": {
-                    "results": [
-                        {
-                            "identifier": "ST_WGS84_UTM37N_P32637",
-                            "uuid": uuid4(),
-                        },
-                        {
-                            "identifier": "ST_WGS84_UTM37N_P32638",
-                            "uuid": uuid4(),
-                        },
-                    ]
-                }
-            }
-        )
-    )
-    mock_smda.country.return_value = MagicMock(
-        json=MagicMock(
-            return_value={
-                "data": {
-                    "results": [
-                        {"identifier": "Norway", "uuid": uuid4()},
-                    ]
-                }
-            }
-        )
-    )
-    mock_smda.discovery.return_value = MagicMock(
-        json=MagicMock(return_value={"data": {"results": []}})
-    )
-    mock_smda.strat_column_areas.return_value = MagicMock(
-        json=MagicMock(return_value={"data": {"results": []}})
-    )
+    mock_smda.coordinate_system.return_value = [
+        {
+            "identifier": "ST_WGS84_UTM37N_P32637",
+            "uuid": uuid4(),
+        },
+        {
+            "identifier": "ST_WGS84_UTM37N_P32638",
+            "uuid": uuid4(),
+        },
+    ]
+    mock_smda.country.return_value = [
+        {"identifier": "Norway", "uuid": uuid4()},
+    ]
+    mock_smda.discovery.return_value = []
+    mock_smda.strat_column_areas.return_value = []
 
     service = SmdaService(mock_smda)
     result = await service.get_masterdata(

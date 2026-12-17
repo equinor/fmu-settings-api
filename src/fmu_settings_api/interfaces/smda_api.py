@@ -1,4 +1,4 @@
-"""Interface for querying SMDA's API."""
+"""Interface for querying SMDA through Sumo's API."""
 
 from collections.abc import Sequence
 from typing import Any, Final
@@ -10,52 +10,43 @@ from fmu_settings_api.config import HttpHeader
 
 
 class SmdaRoutes:
-    """Contains routes used by routes in this API."""
+    """Contains the Sumo routes used for querying SMDA."""
 
-    BASE_URL: Final[str] = "https://api.gateway.equinor.com/smda/v2.0"
-    HEALTH: Final[str] = "availability"
-    FIELDS_SEARCH: Final[str] = "smda-api/fields/search"
-    COUNTRIES_SEARCH: Final[str] = "smda-api/countries/search"
-    DISCOVERIES_SEARCH: Final[str] = "smda-api/discoveries/search"
-    STRAT_COLUMN_AREAS_SEARCH: Final[str] = "smda-api/strat-column-areas/search"
-    STRAT_UNITS_SEARCH: Final[str] = "smda-api/strat-units/search"
-    COORDINATE_SYSTEM_SEARCH: Final[str] = "smda-api/crs/search"
-    SURFACE_SEARCH: Final[str] = "smda-api/strat-surface-names/search"
-    WELL_HEADER_SEARCH: Final[str] = "smda-api/wellheader-insight-headers/search"
+    HEALTH: Final[str] = "smda/health"
+    FIELDS: Final[str] = "smda/fields"
+    COUNTRIES: Final[str] = "smda/countries"
+    DISCOVERIES: Final[str] = "smda/discoveries"
+    STRAT_COLUMN_AREAS: Final[str] = "smda/strat-column-areas"
+    STRAT_UNITS: Final[str] = "smda/strat-units"
+    COORDINATE_SYSTEMS: Final[str] = "smda/crs"
+    SURFACES: Final[str] = "smda/strat-surface-names"
+    WELL_HEADERS: Final[str] = "smda/wellheader-insight-headers"
+
+
+# Sumo queries SMDA one request at a time, so a response can take a while when
+# several requests are made at once.
+REQUEST_TIMEOUT_SECONDS: Final[float] = 60.0
 
 
 class SmdaAPI:
-    """Class for interacting with SMDA's API."""
+    """Class for querying SMDA through Sumo's API.
 
-    def __init__(self, access_token: str, subscription_key: str):
-        """Both token and key are required."""
+    Sumo queries SMDA on behalf of the user, so neither an SMDA access token nor an
+    SMDA subscription key is needed.
+    """
+
+    def __init__(self, base_url: str, access_token: str):
+        """Sumo's base URL and a Sumo access token are required."""
+        self._base_url = base_url.rstrip("/")
         self._access_token = access_token
-        self._subscription_key = subscription_key
         self._headers = {
-            HttpHeader.CONTENT_TYPE_KEY: HttpHeader.CONTENT_TYPE_JSON,
             HttpHeader.AUTHORIZATION_KEY: f"Bearer {self._access_token}",
-            HttpHeader.OCP_APIM_SUBSCRIPTION_KEY: self._subscription_key,
         }
 
-    async def get(self, route: str) -> httpx2.Response:
-        """Makes a GET request to SMDA.
-
-        Returns:
-            The httpx2 response on success
-
-        Raises:
-            httpx2.HTTPError if not 200
-        """
-        url = f"{SmdaRoutes.BASE_URL}/{route}"
-        async with httpx2.AsyncClient() as client:
-            res = await client.get(url, headers=self._headers)
-        res.raise_for_status()
-        return res
-
-    async def post(
-        self, route: str, json: dict[str, Any] | None = None
+    async def get(
+        self, route: str, params: dict[str, Any] | None = None
     ) -> httpx2.Response:
-        """Makes a POST request to SMDA.
+        """Makes a GET request to one of Sumo's SMDA routes.
 
         Returns:
             The httpx2 response on success
@@ -63,14 +54,26 @@ class SmdaAPI:
         Raises:
             httpx2.HTTPError if not 200
         """
-        url = f"{SmdaRoutes.BASE_URL}/{route}"
-        async with httpx2.AsyncClient() as client:
-            res = await client.post(url, headers=self._headers, json=json)
+        url = f"{self._base_url}/{route}"
+        async with httpx2.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+            res = await client.get(url, headers=self._headers, params=params)
         res.raise_for_status()
         return res
+
+    async def _search(
+        self,
+        route: str,
+        filters: dict[str, Any],
+        columns: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Searches SMDA, returning the columns of every matching item."""
+        select = "identifier,uuid" if columns is None else ",".join(columns)
+        res = await self.get(route, params={"$select": select, **filters})
+        results: list[dict[str, Any]] = res.json()
+        return results
 
     async def health(self) -> bool:
-        """Checks if the access token and subscription key are valid."""
+        """Checks if SMDA can be queried through Sumo."""
         res = await self.get(SmdaRoutes.HEALTH)
         return res.status_code == httpx2.codes.OK
 
@@ -79,43 +82,35 @@ class SmdaAPI:
         field_identifiers: Sequence[str] | None = None,
         field_uuid: UUID | None = None,
         columns: Sequence[str] | None = None,
-    ) -> httpx2.Response:
+    ) -> list[dict[str, Any]]:
         """Searches for a field identifier in SMDA."""
-        _projection = "identifier,uuid" if columns is None else ",".join(columns)
-        json: dict[str, Any] = {"_projection": _projection}
+        filters: dict[str, Any] = {}
 
         if field_identifiers:
-            json["identifier"] = field_identifiers
+            filters["identifier"] = list(field_identifiers)
         if field_uuid is not None:
-            json["uuid"] = [str(field_uuid)]
+            filters["uuid"] = str(field_uuid)
 
-        return await self.post(
-            SmdaRoutes.FIELDS_SEARCH,
-            json=json,
-        )
+        return await self._search(SmdaRoutes.FIELDS, filters, columns)
 
-    async def country(
-        self, country_identifiers: Sequence[str], columns: Sequence[str] | None = None
-    ) -> httpx2.Response:
+    async def country(self, country_identifiers: Sequence[str]) -> list[dict[str, Any]]:
         """Searches for a country identifier in SMDA."""
-        _projection = "identifier,uuid" if columns is None else ",".join(columns)
-        return await self.post(
-            SmdaRoutes.COUNTRIES_SEARCH,
-            json={"_projection": _projection, "identifier": country_identifiers},
-        )
+        res = await self.get(SmdaRoutes.COUNTRIES)
+        countries: list[dict[str, Any]] = res.json()
+        return [
+            country
+            for country in countries
+            if country["identifier"] in country_identifiers
+        ]
 
     async def discovery(
         self, field_identifiers: Sequence[str], columns: Sequence[str] | None = None
-    ) -> httpx2.Response:
+    ) -> list[dict[str, Any]]:
         """Searches for discoveries related to a field identifier."""
-        _projection = "identifier,uuid" if columns is None else ",".join(columns)
-        return await self.post(
-            SmdaRoutes.DISCOVERIES_SEARCH,
-            json={
-                "_projection": _projection,
-                "field_identifier": field_identifiers,
-                "_items": 9999,
-            },
+        return await self._search(
+            SmdaRoutes.DISCOVERIES,
+            {"field_identifier": list(field_identifiers)},
+            columns,
         )
 
     async def well_headers(
@@ -123,78 +118,63 @@ class SmdaAPI:
         field_identifiers: Sequence[str] | None = None,
         columns: Sequence[str] | None = None,
         field_uuid: UUID | None = None,
-    ) -> httpx2.Response:
+    ) -> list[dict[str, Any]]:
         """Searches for well headers related to a field."""
-        _projection = "identifier,uuid" if columns is None else ",".join(columns)
-        json: dict[str, Any] = {"_projection": _projection, "_items": 9999}
+        filters: dict[str, Any] = {}
 
         if field_identifiers:
-            json["field_identifier"] = field_identifiers
+            filters["field_identifier"] = list(field_identifiers)
         if field_uuid is not None:
-            json["field_uuid"] = [str(field_uuid)]
+            filters["field_uuid"] = str(field_uuid)
 
-        return await self.post(
-            SmdaRoutes.WELL_HEADER_SEARCH,
-            json=json,
-        )
+        return await self._search(SmdaRoutes.WELL_HEADERS, filters, columns)
 
     async def strat_column_areas(
         self, field_identifiers: Sequence[str], columns: Sequence[str] | None = None
-    ) -> httpx2.Response:
+    ) -> list[dict[str, Any]]:
         """Searches for the stratigraphic column related to a field identifier."""
-        _projection = "identifier,uuid" if columns is None else ",".join(columns)
-        return await self.post(
-            SmdaRoutes.STRAT_COLUMN_AREAS_SEARCH,
-            json={
-                "_projection": _projection,
-                "strat_area_identifier": field_identifiers,
+        return await self._search(
+            SmdaRoutes.STRAT_COLUMN_AREAS,
+            {
+                "strat_area_identifier": list(field_identifiers),
                 "strat_column_status": "official",
-                "_items": 9999,
             },
+            columns,
         )
 
     async def strat_units(
         self,
         strat_column_identifier: str,
         columns: Sequence[str] | None = None,
-    ) -> httpx2.Response:
+    ) -> list[dict[str, Any]]:
         """Searches for the stratigraphic units related to a stratigraphic column."""
-        _projection = "identifier,uuid" if columns is None else ",".join(columns)
-        return await self.post(
-            SmdaRoutes.STRAT_UNITS_SEARCH,
-            json={
-                "_projection": _projection,
+        return await self._search(
+            SmdaRoutes.STRAT_UNITS,
+            {
                 "strat_column_identifier": strat_column_identifier,
-                "_sort": ["strat_unit_level", "top_age"],
-                "_items": 9999,
+                "$sort": "strat_unit_level,top_age",
             },
+            columns,
         )
 
     async def coordinate_system(
         self,
         crs_identifier: Sequence[str] | None = None,
         columns: Sequence[str] | None = None,
-    ) -> httpx2.Response:
+    ) -> list[dict[str, Any]]:
         """Searches for coordinate systems in SMDA."""
-        _projection = "identifier,uuid" if columns is None else ",".join(columns)
-
-        json: dict[str, Any] = {"_projection": _projection, "_items": 9999}
+        filters: dict[str, Any] = {}
         if crs_identifier:
-            json["identifier"] = crs_identifier
+            filters["identifier"] = list(crs_identifier)
 
-        return await self.post(SmdaRoutes.COORDINATE_SYSTEM_SEARCH, json=json)
+        return await self._search(SmdaRoutes.COORDINATE_SYSTEMS, filters, columns)
 
     async def surface(
         self,
         identifier: str,
         columns: Sequence[str] | None = None,
-    ) -> httpx2.Response:
+    ) -> list[dict[str, Any]]:
         """Searches for the surface related data using strat surface name identifier."""
-        _projection = "identifier,uuid" if columns is None else ",".join(columns)
-        return await self.post(
-            SmdaRoutes.SURFACE_SEARCH,
-            json={
-                "_projection": _projection,
-                "identifier": identifier,
-            },
+        return await self._search(
+            SmdaRoutes.SURFACES, {"identifier": identifier}, columns
         )

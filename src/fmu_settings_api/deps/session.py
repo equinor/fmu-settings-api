@@ -78,40 +78,6 @@ async def get_project_session(session: SessionDep) -> ProjectSession:
 ProjectSessionDep = Annotated[ProjectSession, Depends(get_project_session)]
 
 
-async def ensure_smda_session(session: Session) -> None:
-    """Raises exceptions if a session is not SMDA-query capable."""
-    if (
-        session.user_fmu_directory.get_config_value("user_api_keys.smda_subscription")
-        is None
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="User SMDA API key is not configured",
-            headers={HttpHeader.UPSTREAM_SOURCE_KEY: HttpHeader.UPSTREAM_SOURCE_SMDA},
-        )
-    if session.access_tokens.smda_api is None:
-        raise HTTPException(
-            status_code=401,
-            detail="SMDA access token is not set",
-            headers={HttpHeader.UPSTREAM_SOURCE_KEY: HttpHeader.UPSTREAM_SOURCE_SMDA},
-        )
-
-
-async def get_smda_session(session: SessionDep) -> Session:
-    """Gets a session capable of querying SMDA from the session manager."""
-    await ensure_smda_session(session)
-    return session
-
-
-async def get_project_smda_session(session: ProjectSessionDep) -> ProjectSession:
-    """Returns a project .fmu session that is SMDA-querying capable."""
-    await ensure_smda_session(session)
-    return session
-
-
-ProjectSmdaSessionDep = Annotated[ProjectSession, Depends(get_project_smda_session)]
-
-
 async def get_session_service(
     session: SessionDep,
 ) -> SessionService:

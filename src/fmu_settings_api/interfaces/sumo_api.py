@@ -1,7 +1,7 @@
 """Interface for querying Sumo's API."""
 
 import json
-from typing import Self
+from typing import NamedTuple, Self
 
 import httpx
 from pydantic import TypeAdapter, ValidationError
@@ -22,12 +22,30 @@ class SumoInvalidResponseError(Exception):
     """Raised when Sumo returns data with an unexpected structure."""
 
 
+class SumoAccess(NamedTuple):
+    """What is needed to query Sumo's API as the current user."""
+
+    base_url: str
+    access_token: str
+
+
 class SumoApi:
     """Class for interacting with Sumo's API."""
 
     def __init__(self: Self, environment: str = "prod") -> None:
         """Initialize the interface for a Sumo environment."""
         self._environment = environment
+
+    def get_access(self: Self) -> SumoAccess:
+        """Return Sumo's base URL and an access token for the current user."""
+        try:
+            sumo_client = SumoClient(env=self._environment, interactive=False)
+        except Exception as e:  # noqa: BLE001
+            raise SumoUnavailableError("Unable to connect to Sumo") from e
+
+        with sumo_client as sumo:
+            access_token = self._get_access_token(sumo)
+            return SumoAccess(base_url=sumo.base_url, access_token=access_token)
 
     def get_assets(self: Self) -> list[SumoAsset]:
         """Return the assets to which the current user has write access."""
@@ -72,7 +90,7 @@ class SumoApi:
             raise SumoUnavailableError("Unable to connect to Sumo") from e
 
     @staticmethod
-    def _get_access_token(sumo: SumoClient, *, force_refresh: bool = False) -> None:
+    def _get_access_token(sumo: SumoClient, *, force_refresh: bool = False) -> str:
         """Get a cached, refreshed, or interactively acquired access token."""
         try:
             if force_refresh:
@@ -85,3 +103,4 @@ class SumoApi:
 
         if token is None:
             raise SumoAuthenticationRequiredError("Sumo login was not completed")
+        return str(token)

@@ -55,10 +55,7 @@ class HttpHeader:
     UPSTREAM_SOURCE_SMDA: Final[str] = "SMDA"
     WWW_AUTHENTICATE_KEY: Final[str] = "WWW-Authenticate"
     WWW_AUTHENTICATE_COOKIE: Final[str] = "Cookie-Auth"
-    CONTENT_TYPE_KEY: Final[str] = "Content-Type"
-    CONTENT_TYPE_JSON: Final[str] = "application/json"
     AUTHORIZATION_KEY: Final[str] = "authorization"
-    OCP_APIM_SUBSCRIPTION_KEY: Final[str] = "Ocp-Apim-Subscription-Key"
 
 
 class APISettings(BaseModel):

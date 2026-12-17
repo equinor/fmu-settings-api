@@ -1,9 +1,8 @@
 """Tests dependencies (middleware)."""
 
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock, create_autospec, patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -13,10 +12,8 @@ from fmu.settings import ProjectFMUDirectory, init_user_fmu_directory
 from fmu.settings._resources.lock_manager import LockError
 from fmu.settings.models._enums import ChangeType, FilterType
 from fmu.settings.models.log import Filter
-from pydantic import SecretStr
 
 from fmu_settings_api.config import settings
-from fmu_settings_api.deps import ProjectSmdaSessionDep, SmdaInterfaceDep
 from fmu_settings_api.deps.changelog import get_changelog_filters
 from fmu_settings_api.deps.match import get_match_service
 from fmu_settings_api.deps.permissions import (
@@ -33,14 +30,14 @@ from fmu_settings_api.deps.session import (
     get_session,
     get_session_service,
 )
-from fmu_settings_api.deps.smda import get_project_smda_interface
+from fmu_settings_api.deps.smda import get_project_smda_interface, get_smda_interface
 from fmu_settings_api.deps.user_fmu import ensure_user_fmu_directory
 from fmu_settings_api.interfaces.smda_api import SmdaAPI
+from fmu_settings_api.interfaces.sumo_api import SumoAccess
 from fmu_settings_api.services.match import MatchService
 from fmu_settings_api.services.project import ProjectService
 from fmu_settings_api.services.session import SessionService
 from fmu_settings_api.session import (
-    AccessTokens,
     ProjectSession,
     Session,
     SessionManager,
@@ -125,70 +122,18 @@ def test_get_session_dep_from_request(
     assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.json()
 
 
-async def test_get_smda_interface(tmp_path_mocked_home: Path) -> None:
-    """Tests the get_smda_interface dependency."""
-    smda_api_token_mock = "test_token"
-    smda_subscription_mock = "test_subscription"
-    user_fmu_directory = init_user_fmu_directory()
-    user_fmu_directory.set_config_value(
-        "user_api_keys.smda_subscription", smda_subscription_mock
-    )
+def test_get_smda_interfaces_use_sumo_access() -> None:
+    """Tests that the SMDA interface dependencies query SMDA through Sumo."""
+    with patch("fmu_settings_api.deps.smda.SumoApi") as mock_sumo_api:
+        mock_sumo_api.return_value.get_access.return_value = SumoAccess(
+            base_url="https://sumo.example.test/api/v1/", access_token="test_token"
+        )
 
-    session_mock = create_autospec(SmdaInterfaceDep, instance=True)
-    session_mock.id = str(uuid4())
-    session_mock.created_at = datetime.now(UTC)
-    session_mock.expires_at = timedelta(seconds=60)
-    session_mock.last_accessed = datetime.now(UTC)
-    session_mock.access_tokens = AccessTokens(
-        fmu_settings=SecretStr("fmu_settings_token")
-    )
-    session_mock.user_fmu_directory = user_fmu_directory
-
-    with pytest.raises(HTTPException, match="401: SMDA access token is not set"):
-        await get_project_smda_interface(session_mock)
-
-    session_mock.access_tokens = AccessTokens(
-        fmu_settings=SecretStr("fmu_settings_token"),
-        smda_api=SecretStr(smda_api_token_mock),
-    )
-
-    smda_project_interface: SmdaAPI = await get_project_smda_interface(session_mock)
-    assert isinstance(smda_project_interface, SmdaAPI)
-    assert smda_project_interface._access_token == smda_api_token_mock
-    assert smda_project_interface._subscription_key == smda_subscription_mock
-
-
-async def test_get_project_smda_interface(tmp_path_mocked_home: Path) -> None:
-    """Tests the get_project_smda_interface dependency."""
-    smda_api_token_mock = "test_token"
-    smda_subscription_mock = "test_subscription"
-    user_fmu_directory = init_user_fmu_directory()
-    user_fmu_directory.set_config_value(
-        "user_api_keys.smda_subscription", smda_subscription_mock
-    )
-
-    project_session_mock = create_autospec(ProjectSmdaSessionDep, instance=True)
-    project_session_mock.id = str(uuid4())
-    project_session_mock.created_at = datetime.now(UTC)
-    project_session_mock.expires_at = timedelta(seconds=60)
-    project_session_mock.last_accessed = datetime.now(UTC)
-    project_session_mock.access_tokens = AccessTokens(
-        fmu_settings=SecretStr("fmu_settings_token")
-    )
-    project_session_mock.user_fmu_directory = user_fmu_directory
-
-    with pytest.raises(HTTPException, match="401: SMDA access token is not set"):
-        await get_project_smda_interface(project_session_mock)
-
-    project_session_mock.access_tokens = AccessTokens(
-        fmu_settings=SecretStr("fmu_settings_token"),
-        smda_api=SecretStr(smda_api_token_mock),
-    )
-
-    smda_interface = await get_project_smda_interface(project_session_mock)
-    assert isinstance(smda_interface, SmdaAPI)
-    assert smda_interface._access_token == smda_api_token_mock
-    assert smda_interface._subscription_key == smda_subscription_mock
+        for get_interface in (get_smda_interface, get_project_smda_interface):
+            smda_interface = get_interface(Mock())
+            assert isinstance(smda_interface, SmdaAPI)
+            assert smda_interface._base_url == "https://sumo.example.test/api/v1"
+            assert smda_interface._access_token == "test_token"
 
 
 async def test_ensure_user_fmu_directory_file_exists_error() -> None:

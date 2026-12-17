@@ -29,6 +29,7 @@ from pytest import MonkeyPatch
 
 from fmu_settings_api.__main__ import app
 from fmu_settings_api.config import settings
+from fmu_settings_api.interfaces.sumo_api import SumoAccess
 from fmu_settings_api.logging import setup_logging
 from fmu_settings_api.models.smda import StratigraphicUnit
 from fmu_settings_api.session import (
@@ -362,21 +363,21 @@ async def client_with_project_session(session_id: str) -> AsyncGenerator[TestCli
 
 @pytest.fixture
 async def client_with_smda_session(session_id: str) -> AsyncGenerator[TestClient]:
-    """Returns a test client with a valid session."""
+    """Returns a test client with a valid project session and access to Sumo."""
     session = await get_fmu_session(session_id)
 
     path = session.user_fmu_directory.path.parent.parent  # tmp_path
     fmu_dir = init_fmu_directory(path)
     _ = await add_fmu_project_to_session(session_id, fmu_dir)
 
-    with TestClient(app) as c:
+    with (
+        patch("fmu_settings_api.deps.smda.SumoApi") as mock_sumo_api,
+        TestClient(app) as c,
+    ):
+        mock_sumo_api.return_value.get_access.return_value = SumoAccess(
+            base_url="https://sumo.example.test/api/v1", access_token="secret"
+        )
         c.cookies[settings.SESSION_COOKIE_KEY] = session_id
-        c.patch(
-            "/api/v1/user/api_key", json={"id": "smda_subscription", "key": "secret"}
-        )
-        c.patch(
-            "/api/v1/session/access_token", json={"id": "smda_api", "key": "secret"}
-        )
         yield c
 
 

@@ -1,21 +1,9 @@
 """Contains mappings of responses that API end points return."""
 
-from copy import deepcopy
 from textwrap import dedent
 from typing import Any, Final, TypeAlias
 
 Responses: TypeAlias = dict[int | str, dict[str, Any]]
-
-
-def add_response_example(
-    responses: Responses, http_code: int, example: dict[str, str]
-) -> Responses:
-    """Adds an example to an existing responses list."""
-    new_responses = deepcopy(responses)
-    new_responses[http_code]["content"]["application/json"]["example"][
-        "examples"
-    ].append(example)
-    return new_responses
 
 
 def inline_add_response(
