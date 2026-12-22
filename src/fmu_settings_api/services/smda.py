@@ -192,25 +192,29 @@ class SmdaService:
                 results=[_get_drogon_field_uuid()],
             )
 
-        res = await self._smda.field(
+        field_results = await self._smda.field(
             [field.identifier],
             columns=["country_identifier", "identifier", "uuid"],
         )
-        data = res.json()["data"]
-        data["results"] = [
+        results: list[dict[str, Any]] = [
             {
                 "identifier": result["identifier"],
                 "uuid": result["uuid"],
                 "country": result["country_identifier"],
             }
-            for result in data["results"]
+            for result in field_results
         ]
+        # Sumo returns every hit, so the hits never span more than one page.
+        hits = len(results)
+        pages = 1 if results else 0
         if _field_search_includes_drogon(field.identifier):
             drogon_field = _get_drogon_field_uuid()
-            data["hits"] += 1
-            data["results"].append(drogon_field.model_dump(mode="json"))
+            hits += 1
+            results.append(drogon_field.model_dump(mode="json"))
 
-        return SmdaFieldSearchResult(**data)
+        return SmdaFieldSearchResult.model_validate(
+            {"hits": hits, "pages": pages, "results": results}
+        )
 
     async def get_masterdata(
         self, smda_fields: list[SmdaSelectedField]
@@ -223,7 +227,7 @@ class SmdaService:
             return _get_drogon_masterdata()
 
         if smda_fields[0].uuid is not None:
-            field_res = await self._smda.field(
+            field_results = await self._smda.field(
                 field_uuid=smda_fields[0].uuid,
                 columns=[
                     "country_identifier",
@@ -232,14 +236,13 @@ class SmdaService:
                     "uuid",
                 ],
             )
-            field_results = field_res.json()["data"]["results"]
         else:
             # Sorted for tests as sets don't guarantee order
             unique_field_identifiers = sorted(
                 {field.identifier for field in smda_fields}
             )
             # Query initial list of fields (with duplicates removed)
-            field_res = await self._smda.field(
+            field_results = await self._smda.field(
                 unique_field_identifiers,
                 columns=[
                     "country_identifier",
@@ -248,7 +251,6 @@ class SmdaService:
                     "uuid",
                 ],
             )
-            field_results = field_res.json()["data"]["results"]
 
         if not field_results:
             requested_identifiers = [field.identifier for field in smda_fields]
@@ -332,7 +334,7 @@ class SmdaService:
                 stratigraphic_units=DROGON_STRATIGRAPHIC_UNITS
             )
 
-        strat_unit_res = await self._smda.strat_units(
+        strat_unit_results = await self._smda.strat_units(
             strat_column_identifier,
             [
                 "identifier",
@@ -351,7 +353,6 @@ class SmdaService:
                 "color_b",
             ],
         )
-        strat_unit_results = strat_unit_res.json()["data"]["results"]
 
         if not strat_unit_results:
             raise ValueError(
@@ -389,7 +390,7 @@ class SmdaService:
             return SmdaWellHeadersResult(well_headers=DROGON_WELL_HEADERS)
 
         well_header_items = []
-        well_header_res = await self._smda.well_headers(
+        well_header_results = await self._smda.well_headers(
             field_identifiers=None if field.uuid is not None else [field.identifier],
             field_uuid=field.uuid,
             columns=[
@@ -412,7 +413,6 @@ class SmdaService:
                 "wellbore_uuid",
             ],
         )
-        well_header_results = well_header_res.json()["data"]["results"]
         for well_header_data in well_header_results:
             well_header_item = SmdaWellHeader(**well_header_data)
             if well_header_item not in well_header_items:
@@ -429,8 +429,7 @@ class SmdaService:
         self, country_identifiers: Sequence[str]
     ) -> list[CountryItem]:
         """Queries the list of countries that fields are in."""
-        country_res = await self._smda.country(country_identifiers)
-        country_results = country_res.json()["data"]["results"]
+        country_results = await self._smda.country(country_identifiers)
 
         country_items = []
         for country_data in country_results:
@@ -444,14 +443,13 @@ class SmdaService:
     ) -> list[DiscoveryItem]:
         """Queries the list of discoveries relevant for the given fields."""
         discovery_items = []
-        discovery_res = await self._smda.discovery(
+        discovery_results = await self._smda.discovery(
             field_identifiers,
             columns=[
                 "short_identifier",
                 "uuid",
             ],
         )
-        discovery_results = discovery_res.json()["data"]["results"]
         for discovery_data in discovery_results:
             # Skip discoveries without a short identifier
             if not discovery_data["short_identifier"]:
@@ -466,7 +464,7 @@ class SmdaService:
     ) -> list[StratigraphicColumn]:
         """Queries stratigraphic columns relevant for the list of field identifiers."""
         strat_column_items = []
-        strat_column_res = await self._smda.strat_column_areas(
+        strat_column_results = await self._smda.strat_column_areas(
             field_identifiers,
             [
                 "uuid",
@@ -476,7 +474,6 @@ class SmdaService:
                 "strat_column_uuid",
             ],
         )
-        strat_column_results = strat_column_res.json()["data"]["results"]
         for strat_column_data in strat_column_results:
             strat_column_item = StratigraphicColumn(
                 identifier=strat_column_data["strat_column_identifier"],
@@ -491,8 +488,7 @@ class SmdaService:
     ) -> list[CoordinateSystem]:
         """Queries coordinate systems from a can-be-empty list of identifiers."""
         crs_items = []
-        crs_res = await self._smda.coordinate_system(crs_identifiers)
-        crs_results = crs_res.json()["data"]["results"]
+        crs_results = await self._smda.coordinate_system(crs_identifiers)
         for crs_data in crs_results:
             crs_item = CoordinateSystem(**crs_data)
             if crs_item not in crs_items:
@@ -507,26 +503,25 @@ class SmdaService:
             return {}
 
         surface_uuids: dict[str, str] = {}
-        surface_responses = await asyncio.gather(
+        surface_lookups = await asyncio.gather(
             *(self._smda.surface(identifier) for identifier in unique_identifiers),
             return_exceptions=True,
         )
 
-        for identifier, response in zip(
-            unique_identifiers, surface_responses, strict=True
+        for identifier, surface_results in zip(
+            unique_identifiers, surface_lookups, strict=True
         ):
-            if isinstance(response, httpx2.HTTPError | TimeoutError):
+            if isinstance(surface_results, httpx2.HTTPError | TimeoutError):
                 logger.warning(
                     "smda_surface_lookup_failed",
                     identifier=identifier,
-                    error=str(response),
+                    error=str(surface_results),
                 )
                 continue
 
-            if isinstance(response, BaseException):
-                raise response
+            if isinstance(surface_results, BaseException):
+                raise surface_results
 
-            surface_results = response.json()["data"]["results"]
             if not surface_results:
                 continue
 

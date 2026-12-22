@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends
 
-from fmu_settings_api.deps import get_session, get_smda_session
+from fmu_settings_api.deps import get_session
 from fmu_settings_api.models import Ok
 from fmu_settings_api.v1.responses import GetSessionResponses
 
@@ -15,7 +15,7 @@ api_v1_router.include_router(user.router, dependencies=[Depends(get_session)])
 api_v1_router.include_router(session.router)
 api_v1_router.include_router(rms.router, dependencies=[Depends(get_session)])
 api_v1_router.include_router(sumo.router, dependencies=[Depends(get_session)])
-api_v1_router.include_router(smda.router, dependencies=[Depends(get_smda_session)])
+api_v1_router.include_router(smda.router, dependencies=[Depends(get_session)])
 api_v1_router.include_router(match.router)
 
 

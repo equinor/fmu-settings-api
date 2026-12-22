@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from fmu_settings_api.interfaces.sumo_api import (
+    SumoAccess,
     SumoApi,
     SumoAuthenticationRequiredError,
     SumoInvalidResponseError,
@@ -158,6 +159,46 @@ def test_get_assets_requires_login_after_unauthorized_response(
 
     with pytest.raises(SumoAuthenticationRequiredError, match="login is required"):
         SumoApi().get_assets()
+
+
+def test_get_access_returns_base_url_and_access_token(
+    mock_sumo_client: tuple[MagicMock, MagicMock],
+) -> None:
+    """Tests that access to Sumo is given without interactive login."""
+    client_class, client = mock_sumo_client
+    client.base_url = "https://sumo.example/api/v1"
+
+    access = SumoApi(environment="dev").get_access()
+
+    assert access == SumoAccess(
+        base_url="https://sumo.example/api/v1", access_token="token"
+    )
+    client_class.assert_called_once_with(env="dev", interactive=False)
+
+
+def test_get_access_requires_cached_login(
+    mock_sumo_client: tuple[MagicMock, MagicMock],
+) -> None:
+    """Tests that missing cached login is reported when getting access."""
+    _, client = mock_sumo_client
+    client.authenticate.side_effect = Exception(
+        "No valid authorization provider found."
+    )
+
+    with pytest.raises(SumoAuthenticationRequiredError, match="login is required"):
+        SumoApi().get_access()
+
+
+def test_get_access_reports_unavailable_when_client_construction_fails() -> None:
+    """Tests that Sumo client construction failures are translated."""
+    with (
+        patch(
+            "fmu_settings_api.interfaces.sumo_api.SumoClient",
+            side_effect=Exception("unexpected discovery failure"),
+        ),
+        pytest.raises(SumoUnavailableError, match="Unable to connect to Sumo"),
+    ):
+        SumoApi().get_access()
 
 
 def test_login_uses_interactive_production_client(

@@ -9,11 +9,9 @@ from .resource import ResourceServiceDep
 from .session import (
     ProjectSessionDep,
     ProjectSessionServiceDep,
-    ProjectSmdaSessionDep,
     SessionDep,
     SessionServiceDep,
     get_session,
-    get_smda_session,
 )
 from .smda import (
     ProjectSmdaServiceDep,
@@ -33,8 +31,6 @@ __all__ = [
     "ProjectSessionDep",
     "ProjectSessionServiceDep",
     "RefreshLockDep",
-    "get_smda_session",
-    "ProjectSmdaSessionDep",
     "SmdaInterfaceDep",
     "ProjectSmdaServiceDep",
     "SmdaServiceDep",
